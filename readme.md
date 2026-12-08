@@ -182,6 +182,16 @@ x_eureffin, y_eureffin, zip` were appended on 2026-12-08, see
 `sql/2026-12-08b_combined_views_show_out_of_use.sql`). The earlier
 `sql/2026-12-08_combined_views_hide_native.sql` also filtered out hidden rows; that was undone.
 
+**Source and LIPAS ids (2026-12-08).** Every layer on the combined views publishes `datasource`
+(`lipas` / `notknown` = Virma) and `lipas_id` (LIPAS sports-site id, only for LIPAS rows); the point
+layers also publish `lipas_loi_id` (LOI uuid). The `id` column of a native row is a legacy number and is
+not published as `lipas_id`. The GetFeatureInfo templates (`content.ftl`: one per point layer, the
+store-wide one for the route layers) show a "Tietolähde" row: "Virma-tietokanta", or "Lipas.fi
+tietokanta" linking to `https://www.lipas.fi/liikuntapaikat/<lipas_id>` (to lipas.fi for LOIs). Use
+`feature.lipas_id.rawValue?c` in templates, `.value` is formatted with Finnish digit grouping.
+The workspace files are `tomcat9:tomcat9`, directories `2770`, files `660` (normalised 2026-12-08,
+`datastore.xml` holds the database password). Edit them with `sudo` and keep the owner and mode.
+
 Copies of the native tables before any swap: `points_before_migration2026` and
 `routes_before_migration2026`, so GeoServer can publish the legacy datasets if ever needed.
 
