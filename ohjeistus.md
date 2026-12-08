@@ -29,3 +29,8 @@ Samalla se katsoo tietokannasta, olisiko mahdollisia uusia arvauksia jo olemassa
    - `points.hidden` / `routes.hidden` (Virman omat kohteet): `true` = kohde on **pois käytöstä**, ja se näytetään
      kartalla harmaana. Sarake ei piilota kohdetta. Kun Virman oma kohde korvataan Lippaan kohteella,
      Virman rivi poistetaan (ks. readme.md).
+ - **Kun Lippaan kohteen asettaa näkyviin (`hidden=false`), integraatio poistaa seuraavana yönä Virman oman
+   kohteen tai reitin, joka on linkitetty samaan Lippaan kohteeseen** (`DELETE_SHOWN_NATIVES`, käytössä
+   tuotannossa). Näin mikään kohde ei näy kartalla kahdesti. Poisto tehdään, vaikka luokka, kuva tai sijainti
+   eroaisi, joten lisää tarvittaessa ensin Virman kuva sekä ruotsin- ja englanninkieliset nimet Lippaaseen.
+   Poistetut rivit tallentuvat tauluihin `virma_swap_deleted_points` ja `virma_swap_deleted_routes`.

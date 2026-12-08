@@ -34,6 +34,9 @@ Käyttöohjeet ylläpitäjälle: [ohjeistus.md](ohjeistus.md).
   `active` point LOIs inside the `CITY_CODES` municipalities, polygon LOIs are left out). Their
   classification is in `lipas_loi_annotations` and is guessed from the LOIs of the same type and
   from the Virma points that were matched to a LOI (`points.lipas_id = 1`, `points.lipas_loi_type`).
+- With `DELETE_SHOWN_NATIVES=True` (off by default, on in production since 2026-12-08) the importer
+  finally deletes every native Virma `points`/`routes` row whose Lipas copy is shown, so no place is
+  drawn twice. See [Swapping a migrated Virma place](#swapping-a-migrated-virma-place-for-its-lipas-copy).
 
 ### Incremental and full updates
 
@@ -216,6 +219,26 @@ The swap requires the following:
 
 Fixes to the data are made in LIPAS only, not in Virma.
 
+#### Automatic swap: `DELETE_SHOWN_NATIVES`
+
+With `DELETE_SHOWN_NATIVES=True` the importer does the delete step itself at the end of every run
+(`delete_shown_natives()` in `main.py`): every native row linked to a Lipas place or LOI that
+`points_combined`/`routes_combined` currently show is copied to `virma_swap_deleted_points` /
+`virma_swap_deleted_routes` and deleted, **whatever its class, image, location or `hidden` value**.
+LIPAS is the master: when an admin shows the Lipas copy (`hidden = false` in `lipas_manage` or
+`lipas_loi_manage`), the Virma row goes on the next night. The deleted gids are logged at WARNING
+level. Rows without a Lipas link (`lipas_id` NULL or 0) are never touched.
+
+Think before showing a Lipas copy: the Virma row's SE/EN names and images do not move to Lipas
+automatically, add them in LIPAS first if needed. To restore a row, copy it back from
+`virma_swap_deleted_*` (drop the `swapped_at` column) and hide the Lipas copy again, otherwise the
+next run deletes it again.
+
+The flag is off by default, so a development database or a new installation never deletes Virma rows
+unless asked to. The backup tables must exist before it is turned on (created in production
+2026-12-08; `CREATE TABLE virma_swap_deleted_points (LIKE points)` plus a `swapped_at timestamptz
+DEFAULT now()` column, the same for routes).
+
 ## Production
 
 The importer runs on `geoserver` as the user `lipas`, as a systemd user timer
@@ -227,7 +250,7 @@ Prepare the environment once:
 ```shell
 cd /home/lipas/virma_lipas
 uv sync --locked
-cp .env.example .env                       # and edit the database credentials
+cp .env.example .env                       # edit the database credentials; production has DELETE_SHOWN_NATIVES=True
 uv run alembic upgrade head                 # apply the migrations, if needed
 ```
 

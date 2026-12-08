@@ -11,6 +11,7 @@ from pyproj import CRS
 from shapely.geometry import MultiLineString, shape
 from shapely.ops import transform, unary_union
 from shapely.prepared import prep
+from sqlalchemy import text
 
 from . import config, database, lipas_api
 from . import database as db
@@ -329,6 +330,41 @@ def import_lois():
         session.commit()
 
 
+# Native rows linked to a LIPAS place or LOI that points_combined / routes_combined currently show.
+_SHOWN_NATIVES = {
+    "points": """
+        SELECT gid FROM points p
+        WHERE (p.lipas_id > 1 AND p.lipas_id IN (
+                  SELECT id FROM points_combined WHERE datasource = 'lipas' AND id IS NOT NULL
+                  UNION SELECT id FROM routes_combined WHERE datasource = 'lipas'))
+           OR (p.lipas_id = 1 AND p.lipas_loi_id IN (
+                  SELECT lipas_loi_id FROM points_combined WHERE datasource = 'lipas' AND lipas_loi_id IS NOT NULL))""",
+    "routes": """
+        SELECT gid FROM routes r
+        WHERE r.lipas_id > 1 AND r.lipas_id IN (
+                  SELECT id FROM points_combined WHERE datasource = 'lipas' AND id IS NOT NULL
+                  UNION SELECT id FROM routes_combined WHERE datasource = 'lipas')""",
+}
+
+
+def delete_shown_natives():
+    """Delete the native Virma rows whose LIPAS copy is shown, so that no place is drawn twice.
+
+    LIPAS is the master: once an admin shows the LIPAS copy (lipas_manage / lipas_loi_manage), the
+    Virma row goes, whatever its class, image or location. The rows are copied to
+    virma_swap_deleted_points / virma_swap_deleted_routes first. Behind the DELETE_SHOWN_NATIVES flag.
+    """
+    with db.ReadySession() as session:
+        for table, query in _SHOWN_NATIVES.items():
+            gids = [row[0] for row in session.execute(text(query))]
+            if not gids:
+                continue
+            session.execute(text(f"INSERT INTO virma_swap_deleted_{table} SELECT * FROM {table} WHERE gid = ANY(:gids)"), {"gids": gids})
+            session.execute(text(f"DELETE FROM {table} WHERE gid = ANY(:gids)"), {"gids": gids})
+            log.warning("Deleted %d native %s shown from LIPAS: gid %s", len(gids), table, ", ".join(map(str, gids)))
+        session.commit()
+
+
 def main():
     #print("download_deleted_sports_places",len(lipas_api.download_deleted_sports_places()))
 
@@ -354,6 +390,10 @@ def main():
 
     log.info("Running import_lois()")
     import_lois()
+
+    if config.DELETE_SHOWN_NATIVES:
+        log.info("Running delete_shown_natives()")
+        delete_shown_natives()
 
     log.info("Finished")
 

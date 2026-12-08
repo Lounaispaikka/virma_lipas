@@ -53,6 +53,8 @@ DEBUG = _bool("DEBUG", False)
 onlyFreeUse = _bool("ONLY_FREE_USE", False)
 FULL_UPDATE = _bool("FULL_UPDATE", False)
 SENTRY_DSN = _str("SENTRY_DSN", "")
+# Delete native Virma points/routes whose LIPAS copy is shown, so no place is drawn twice
+DELETE_SHOWN_NATIVES = _bool("DELETE_SHOWN_NATIVES", False)
 
 cityCodes = _int_list(
     "CITY_CODES",
