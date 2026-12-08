@@ -165,21 +165,27 @@ LEFT JOIN (SELECT gid, upkeeper, upkeepinfo FROM <source> WHERE publicinfo='T') 
 [WHERE class2_fi = …]
 ```
 
-The route layers (`virma_reitit_kooste`, `virma_reitit_<class>`) read `routes_combined`, so Lipas
-routes are shown. The point layers read the plain `points` table, so **no Lipas points are shown**.
+The route layers (`virma_reitit_kooste`, `virma_reitit_<class>`) read `routes_combined`. Since
+2026-12-08 the point layers read `points_combined` too: `virma_kohteet_kooste` (used by the frontend
+for search), `points_virkistyskohteet`, `points_matkailupalvelukohteet`, `virma_ruokailu_yopyminen`,
+`virma_uiminen_muut`, `virma_veneily`, `virma_palvelut_varattavat`, `virma_reitinpalvelut`,
+`vima_opastus_parkkipaikat` and `virma_kohteet_teijo`. In each SQL view `FROM points` was changed to
+`FROM points_combined`, in the main FROM and in the P2 subquery (the originals are backed up in
+`ubuntu@geoserver:/home/ubuntu/geoserver_backup_2026-12-08_points_layers`). GeoServer only
+re-reads `featuretype.xml` after a catalog reload or a `sudo systemctl restart tomcat9` (about 20 s).
 
 `points_combined` has the columns the point layers need (`address, no_address, ownerclass,
 x_eureffin, y_eureffin, zip` were appended on 2026-12-08, see
 `sql/2026-12-08b_combined_views_show_out_of_use.sql`). The earlier
 `sql/2026-12-08_combined_views_hide_native.sql` also filtered out hidden rows; that was undone.
 
-**Still needed:**
+Copies of the native tables before any swap: `points_before_migration2026` and
+`routes_before_migration2026`, so GeoServer can publish the legacy datasets if ever needed.
 
-1. Switch the point layers you want to show Lipas points in from `FROM points` to `FROM points_combined`.
-   The source appears twice in each SQL view, in the main FROM and in the P2 subquery:
-   `virma_kohteet_kooste` (used by the frontend for search), `points_virkistyskohteet`,
-   `points_matkailupalvelukohteet`, `virma_ruokailu_yopyminen`, `virma_uiminen_muut`, `virma_veneily`,
-   `virma_palvelut_varattavat`, `virma_reitinpalvelut`, `vima_opastus_parkkipaikat`, `virma_kohteet_teijo`.
+**Known issues:**
+
+1. Legacy points and routes (gid < 300000, created before the shared `virma_gid_generator`)
+   share 434 gids. 423 of those routes are migrated to LIPAS and disappear with the swap.
 2. `virma_uiminen_muut` filters on `'Luonto-tai lintutorni'`, but the class is `'Luonto- tai lintutorni'`,
    so no towers are drawn on that layer.
 3. The frontend still asks Oskari for map layers 1300 (luontopolku), 1306, 1349 and 1355,
@@ -192,7 +198,7 @@ matched to a LIPAS LOI: `points.lipas_id = 1` and `points.lipas_loi_id`), the na
 **deleted** and the Lipas copy is shown from the importer side:
 
 ```sql
-INSERT INTO virma_swap_deleted_routes SELECT * FROM routes WHERE gid = <gid>;   -- backup (LIKE routes + swapped_at)
+INSERT INTO virma_swap_deleted_routes SELECT * FROM routes WHERE gid = <gid>;   -- backup (LIKE routes + swapped_at), or virma_swap_deleted_points
 DELETE FROM routes WHERE gid = <gid>;                                            -- or points
 UPDATE lipas_annotations SET hidden = false WHERE sports_place_id = <lipas_id>; -- class1_fi/class2_fi must be set
 -- for a LOI: UPDATE lipas_loi_annotations SET hidden = false WHERE loi_id = '<lipas_loi_id>';
@@ -207,7 +213,6 @@ The swap requires the following:
 * The Lipas copy has no SE/EN names, so those are lost on virma.fi. Sports places also have no info
   text or pictures. LOIs carry their LIPAS description and first image.
 * There are no pending rows for the place in `points_approval`/`routes_approval`.
-* For points, the layers that should show the place read `points_combined` (step 1 above).
 
 Fixes to the data are made in LIPAS only, not in Virma.
 
