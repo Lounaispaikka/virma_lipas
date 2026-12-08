@@ -1,6 +1,7 @@
 import json
 import logging
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import geojson
 import pyproj
@@ -8,7 +9,8 @@ import shapely.wkb
 from geoalchemy2.shape import from_shape
 from pyproj import CRS
 from shapely.geometry import MultiLineString, shape
-from shapely.ops import transform
+from shapely.ops import transform, unary_union
+from shapely.prepared import prep
 
 from . import config, database, lipas_api
 from . import database as db
@@ -102,6 +104,12 @@ def processPlace(place, lang,session):
     sportsPlaceMeta = lipas_api.get_sports_place(place["sportsPlaceId"])
     place.update(sportsPlaceMeta)
 
+    # Drafts are never imported
+    status = place.get("status")
+    if status == "planning":
+        log.info("Skipping draft sports place %s (%s)", sports_place_id, place.get("name"))
+        return
+
 
     if not place.get("freeUse", True) and config.onlyFreeUse:
         return #TODO: BUG: freeUse flag might be toggled after initial run, won't remove alreayd imported data currently and stops updating it
@@ -172,7 +180,8 @@ def processPlace(place, lang,session):
                             email=place.get("email"),
                             owner=place.get("admin"),
                             telephone=place.get("phone-number"),
-                            typeCode=typeCode)
+                            typeCode=typeCode,
+                            status=status)
     session.merge(sportsPlace)
 
     #TODO: Infer class1,class2 based on previous classes
@@ -228,6 +237,98 @@ def delete_removed_sport_places():
         db.latest_delete_query_time(latest_delete_query_time)
         session.commit()
 
+def sync_sports_site_statuses():
+    """Store the LIPAS status of every imported place, the incremental import may miss status changes.
+
+    A place that has become a draft (planning) is deleted, drafts are never shown.
+    """
+    statuses = lipas_api.download_sports_site_statuses(config.cityCodes)
+    with db.ReadySession() as session:
+        changed = 0
+        for sportsPlace in session.query(db.Lipas):
+            status = statuses.get(sportsPlace.sports_place_id)
+            if status is None:
+                continue  # outside CITY_CODES or deleted, delete_removed_sport_places() handles deletions
+            if status == "planning":
+                log.warning("Deleting %s (%s), it is a draft in LIPAS", sportsPlace.sports_place_id, sportsPlace.name_fi)
+                session.delete(sportsPlace)
+                continue
+            if sportsPlace.status != status:
+                sportsPlace.status = status
+                changed += 1
+        session.commit()
+        log.info("Updated the status of %d sports places", changed)
+
+
+def region_polygon():
+    """The municipalities of CITY_CODES (2017 boundaries, WGS84). The LOI API has no municipality filter."""
+    path = Path(__file__).resolve().parent.parent / "kunta_maakunta_seutukunta.json"
+    features = json.loads(path.read_text())["features"]
+    polygons = [shape(f["geometry"]) for f in features if int(f["properties"]["k_koodi"]) in config.cityCodes]
+    return prep(unary_union(polygons))
+
+
+def import_lois():
+    """Mirror the active point LOIs of the region. Drafts and polygon LOIs are never imported.
+
+    Full sync on every run: the API has no modified-since filter and there are only a few
+    thousand LOIs. LOIs that are no longer returned (deleted, or not active any more) are deleted.
+    """
+    region = region_polygon()
+    lois = {}
+    for item in lipas_api.download_lois(statuses=("active",)):
+        if item["status"] != "active":
+            continue
+        features = item["geometries"]["features"]
+        if len(features) != 1 or features[0]["geometry"]["type"] != "Point":
+            continue  # polygon LOIs are not supported
+        point = shape(features[0]["geometry"])
+        if not region.contains(point):
+            continue
+        lois[item["id"]] = (item, point)
+    log.info("%d active point LOIs in the region", len(lois))
+    if not lois:
+        log.error("No LOIs returned, refusing to delete all the LOIs")
+        return
+
+    with db.ReadySession() as session:
+        for loi_id, (item, point) in lois.items():
+            shaped = transform(fromGeoJSONToOurProjection, point)
+            if shaped.has_z:
+                shaped = shapely.wkb.loads(shapely.wkb.dumps(shaped, output_dimension=2))
+            images = item.get("images") or []
+            session.merge(db.Loi(
+                loi_id=loi_id,
+                last_modified=lipas_api.parse_v2_datetime(item["event-date"]),
+                loi_type=item["loi-type"],
+                loi_category=item.get("loi-category"),
+                name_fi=(item.get("name") or {}).get("fi"),
+                info_fi=(item.get("description") or {}).get("fi"),
+                www_picture=images[0].get("url") if images else None,
+                status=item["status"],
+                geom=from_shape(shaped, config.epsg),
+            ))
+        session.flush()
+
+        removed = session.query(db.Loi).filter(db.Loi.loi_id.notin_(list(lois))).all()
+        for loi in removed:
+            log.warning("Deleting LOI %s (%s %s)", loi.loi_id, loi.loi_type, loi.name_fi)
+            session.delete(loi)
+
+        annotated = {a.loi_id: a for a in session.query(db.LoiAnnotations)}
+        for loi in session.query(db.Loi):
+            annotation = annotated.get(loi.loi_id)
+            if annotation is None:
+                annotation = db.LoiAnnotations(loi_id=loi.loi_id)
+                session.add(annotation)
+            if not annotation.class1_fi or not annotation.class2_fi:
+                guess = db.guess_annotation_for_loi_type(loi.loi_type)
+                if guess:
+                    annotation.class1_fi = annotation.class1_fi or guess["class1_fi"]
+                    annotation.class2_fi = annotation.class2_fi or guess["class2_fi"]
+        session.commit()
+
+
 def main():
     #print("download_deleted_sports_places",len(lipas_api.download_deleted_sports_places()))
 
@@ -247,6 +348,12 @@ def main():
 
     log.info("Running run_annotation_guesses()")
     run_annotation_guesses()
+
+    log.info("Running sync_sports_site_statuses()")
+    sync_sports_site_statuses()
+
+    log.info("Running import_lois()")
+    import_lois()
 
     log.info("Finished")
 

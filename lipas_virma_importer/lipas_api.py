@@ -267,3 +267,43 @@ json_example=json.loads("""{
     },
     "owner": "Kunta"
 }""")
+
+
+# The v2 API. DOCS: https://api.lipas.fi/v2/openapi.json
+LIPAS_V2 = "https://api.lipas.fi/v2"
+ALL_STATUSES = ["active", "out-of-service-temporarily", "out-of-service-permanently", "incorrect-data", "planning"]
+
+
+def _v2_pages(path, params):
+    """All the items of a paged v2 endpoint."""
+    page = 1
+    while True:
+        response = requests.get(f"{LIPAS_V2}/{path}", params={**params, "page": page, "page-size": 100}, timeout=120)
+        response.raise_for_status()
+        data = response.json()
+        yield from data["items"]
+        if page >= data["pagination"]["total-pages"]:
+            return
+        page += 1
+
+
+def download_sports_site_statuses(city_codes):
+    """{lipas-id: status} of all the sports sites in the municipalities, drafts included."""
+    params = {"statuses": ",".join(ALL_STATUSES), "city-codes": ",".join(str(c) for c in city_codes)}
+    statuses = {site["lipas-id"]: site["status"] for site in _v2_pages("sports-sites", params)}
+    log.info("Got the status of %d sports sites", len(statuses))
+    return statuses
+
+
+def download_lois(statuses=("active",)):
+    """All the LOIs with the given statuses. The API has no municipality filter."""
+    lois = list(_v2_pages("lois", {"statuses": ",".join(statuses)}))
+    log.info("Got %d LOIs", len(lois))
+    return lois
+
+
+def parse_v2_datetime(text):
+    """2026-10-12T13:23:19.480554307Z -> datetime (the API may return nanoseconds)."""
+    text = text.rstrip("Z")
+    base, _, fraction = text.partition(".")
+    return datetime.strptime(f"{base}.{(fraction or '0')[:6]}", "%Y-%m-%dT%H:%M:%S.%f")

@@ -22,6 +22,7 @@ from sqlalchemy import (
     or_,
     text,
 )
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import contains_eager, declarative_base, relationship, sessionmaker
 
 from . import config
@@ -68,6 +69,9 @@ class Lipas(Base):
     telephone = Column(String, unique=False, nullable=True,comment="tel")
     #www_picture = Column(String, unique=False, nullable=True,comment="URL to image")
     length_m = Column(Integer, unique=False, nullable=True,comment="autocalculated length if route")
+    status = Column(String, unique=False, nullable=True,
+                    comment="LIPAS status: active, out-of-service-temporarily, out-of-service-permanently, "
+                            "incorrect-data. planning (drafts) is never imported. NULL = not synced yet")
 
     # The gid is unique across all the tables of the virma application, the
     # sequence starts high enough for the other projects of the database. The
@@ -166,7 +170,7 @@ class Annotations(Base):
     class2_fi   = Column(String, ForeignKey("class2.class2_fi"), unique=False,  nullable=True,comment="virma class2")
     www_picture = Column(String, unique=False, nullable=True,comment="show a picture")
     admin_notes = Column(String, unique=False, nullable=True)
-    hidden      = Column(Boolean, unique=False, nullable=True, comment="is target hidden. NULL=not set by admin")
+    hidden      = Column(Boolean, unique=False, nullable=True, comment='Really hides the Lipas place: true or NULL (not reviewed by the admin yet) = not shown in Virma, false = shown (if class1_fi is set). Different from points.hidden/routes.hidden, which mean "pois käytöstä" (shown greyed out).')
 
     __table_args__ = (
         Index('lipas_annotations_class1_fi_idx', 'class1_fi'),
@@ -176,6 +180,85 @@ class Annotations(Base):
     def __repr__(self):
         return f"<Annotation (id={self.sports_place_id!r}, class2_fi={self.class2_fi!r})>"
 
+
+
+class Loi(Base):
+    """LIPAS locations of interest (LOI), points only. Polygon LOIs are not imported."""
+
+    __tablename__ = 'lipas_loi'
+
+    loi_id = Column(UUID(as_uuid=False), primary_key=True, comment="LIPAS LOI id")
+    last_modified = Column(DateTime, nullable=False, comment="event-date from LIPAS")
+    loi_type = Column(String, nullable=False, comment="LIPAS loi-type, e.g. parking-spot")
+    loi_category = Column(String, nullable=True, comment="LIPAS loi-category")
+    name_fi = Column(String, nullable=True, comment="name, many LOIs have none")
+    info_fi = Column(String, nullable=True, comment="LIPAS description")
+    www_picture = Column(String, nullable=True, comment="first image of the LOI in LIPAS")
+    status = Column(String, nullable=False, comment="LIPAS status, only active LOIs are imported")
+    geom = Column(Geometry('POINT', srid=config.epsg, spatial_index=False), nullable=False, comment="point geometry")
+    gid = Column('gid', Integer, server_default=text("nextval('virma_gid_generator')"), nullable=False,
+                 comment="virma gid for uniqueness across all tables")
+
+    annotation = relationship("LoiAnnotations", cascade="all,delete", uselist=False, backref="loi")
+
+    __table_args__ = (
+        Index('idx_lipas_loi_geom', 'geom', postgresql_using='gist'),
+        Index('lipas_loi_gid_idx', 'gid', unique=True),
+        Index('lipas_loi_type_idx', 'loi_type'),
+        {'comment': 'LIPAS locations of interest (LOI), points only. Polygon LOIs are not imported.'},
+    )
+
+    def __repr__(self):
+        return f"<Loi (id={self.loi_id!r}, type={self.loi_type!r}, name={self.name_fi!r})>"
+
+
+class LoiAnnotations(Base):
+    __tablename__ = "lipas_loi_annotations"
+    loi_id = Column(UUID(as_uuid=False), ForeignKey("lipas_loi.loi_id", ondelete="CASCADE"), primary_key=True)
+
+    class1_fi = Column(String, ForeignKey("class1.class1_fi"), nullable=True, comment="virma class1")
+    class2_fi = Column(String, ForeignKey("class2.class2_fi"), nullable=True, comment="virma class2")
+    admin_notes = Column(String, nullable=True)
+    hidden = Column(Boolean, nullable=True, comment='Same as lipas_annotations.hidden: true or NULL (not reviewed by '
+                    'the admin yet) = not shown in Virma, false = shown (if class1_fi is set).')
+
+    def __repr__(self):
+        return f"<LoiAnnotation (id={self.loi_id!r}, class2_fi={self.class2_fi!r})>"
+
+
+# Class guesses for LOIs: the classes already given to LOIs of the same type, and
+# the classes of the Virma points that were matched to a LOI of that type
+# (points.lipas_id = 1, points.lipas_loi_type). Only classes that exist are used.
+statement_get_loi_annotation_scores = text("""
+    select loi_type, sum(score) as score, class1_fi, class2_fi from (
+        select l.loi_type, count(*) as score, a.class1_fi, a.class2_fi
+        from lipas_loi_annotations a join lipas_loi l on l.loi_id = a.loi_id
+        where a.class2_fi is not null
+        group by 1, 3, 4
+        union all
+        select p.lipas_loi_type, count(*), p.class1_fi, p.class2_fi
+        from points p
+        where p.lipas_id = 1 and p.lipas_loi_type is not null and p.class2_fi is not null
+        group by 1, 3, 4
+    ) s
+    where class1_fi in (select class1_fi from class1) and class2_fi in (select class2_fi from class2)
+    group by loi_type, class1_fi, class2_fi
+""")
+
+@lru_cache(maxsize=2)
+def get_loi_annotation_scores():
+    scorings = {}
+    with ReadySession() as session:
+        for row in session.execute(statement_get_loi_annotation_scores):
+            scorings.setdefault(row.loi_type, []).append(
+                {"score": row.score, "class1_fi": row.class1_fi, "class2_fi": row.class2_fi})
+    for scorelist in scorings.values():
+        scorelist.sort(key=lambda d: d["score"], reverse=True)
+    return scorings
+
+def guess_annotation_for_loi_type(loi_type):
+    scores = get_loi_annotation_scores().get(loi_type)
+    return scores[0] if scores else None
 
 
 # Returns scores from placeid to virma class1,class2 based on previous classes and uses those for missing annotations
